@@ -1,0 +1,5 @@
+Automatización Holyrics - estado
+Última revisión de Gmail: 2026-12-23 06:58:49
+Estado: funcionando bien
+Último mail procesado: 2026-12-23 06:56:58 - 'Flyer': 1 video(s): coffeebot.mp4
+Revisa cada 15 segundos

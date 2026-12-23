@@ -1,0 +1,5 @@
+.env
+logs/
+trabajo/
+__pycache__/
+*.pyc
