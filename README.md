@@ -1,6 +1,6 @@
 # Multimedia desde Gmail a Holyrics
 
-Revisa cada minuto un Gmail dedicado a multimedia. Cuando llega un mail de un remitente autorizado con imágenes o videos adjuntos:
+Revisa cada 15 segundos un Gmail dedicado a multimedia. Cuando llega un mail de un remitente autorizado con imágenes o videos adjuntos:
 
 - **Imágenes** (jpg, png, webp, heic, bmp, gif...): se validan por contenido, se corrige la rotación y se encajan completas en **1920x1080** con bandas negras. Quedan en `.png` si el original era PNG y en `.jpg` en el resto de los casos.
 - **Videos** (mov, avi, mkv, wmv, webm, mp4...): se validan con `ffprobe` y quedan siempre en **`.mp4` H.264 + AAC**. Si los codecs ya sirven solo se cambia el contenedor, sin perder calidad.
@@ -11,22 +11,21 @@ En Gmail cada mail queda etiquetado como `Procesados`, `Con errores` (algún arc
 
 ## Puesta en marcha
 
-1. Instalar [Python 3](https://www.python.org/downloads/) marcando "Add python.exe to PATH".
-2. Instalar ffmpeg: `winget install Gyan.FFmpeg` (o descargarlo y poner la ruta de `ffmpeg.exe` y `ffprobe.exe` en el `.env`).
-3. En la cuenta de Gmail de multimedia:
-   - Activar la [verificación en 2 pasos](https://myaccount.google.com/signinoptions/two-step-verification).
-   - Crear una [contraseña de aplicación](https://myaccount.google.com/apppasswords).
+Doble clic en **`instalar.bat`** (o `.\instalar_tarea.ps1` desde PowerShell). El script:
+
+1. Busca Python 3.10 o mayor y, si no hay, instala Python 3.13 con winget.
+2. Instala las dependencias de `requirements.txt`.
+3. Instala ffmpeg con winget si no está.
+4. Si falta el `.env` o sigue con los valores de ejemplo, lo crea, lo abre en el Bloc de notas junto con las páginas de Google y se detiene. Hay que hacer a mano (Google no permite automatizarlo):
+   - Activar la [verificación en 2 pasos](https://myaccount.google.com/signinoptions/two-step-verification) en la cuenta de multimedia.
+   - Crear una [contraseña de aplicación](https://myaccount.google.com/apppasswords) y pegarla en `GMAIL_CONTRASENA_APP`.
    - En Gmail, Configuración > Reenvío y correo POP/IMAP > Habilitar IMAP.
-4. Copiar `.env.example` a `.env` y completarlo. Confirmar en esa PC dónde guarda Holyrics sus imágenes y videos (en la instalación típica, `C:\Holyrics\Holyrics\files\media\image` y `...\media\video`).
-5. Instalar dependencias y probar:
+   - Completar remitentes y carpetas de Holyrics (en la instalación típica, `C:\Holyrics\Holyrics\files\media\image` y `...\media\video`), guardar y volver a correr `instalar.bat`.
+5. Prueba la conexión con Gmail, registra la tarea programada y la arranca. Desde ahí arranca sola al iniciar sesión y se reinicia si se corta.
 
-   ```powershell
-   python -m pip install -r requirements.txt
-   python main.py --probar "C:\ruta\anuncio.jpeg" "C:\ruta\video.mov"
-   python main.py --una-vez
-   ```
+Se puede volver a correr las veces que haga falta: lo que ya está instalado no se reinstala.
 
-6. Dejarlo corriendo siempre: ejecutar `.\instalar_tarea.ps1`. Arranca solo al iniciar sesión y se reinicia si se corta.
+Para probar archivos sueltos sin mail: `python main.py --probar "C:\ruta\anuncio.jpeg" "C:\ruta\video.mov"`.
 
 ## Cómo saber qué está haciendo
 
@@ -36,7 +35,7 @@ En Gmail cada mail queda etiquetado como `Procesados`, `Con errores` (algún arc
 
 ## Uso
 
-Mandar un mail a la cuenta de multimedia, desde un remitente autorizado, con las imágenes o videos adjuntos. En uno o dos minutos aparecen en Holyrics.
+Mandar un mail a la cuenta de multimedia, desde un remitente autorizado, con las imágenes o videos adjuntos. En menos de un minuto aparecen en Holyrics (los videos que hay que recodificar pueden tardar más).
 
 ## A tener en cuenta
 
