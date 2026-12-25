@@ -9,7 +9,8 @@ from config import Config
 from destino import mover_a_holyrics
 from nombres import limpiar_base
 from procesar_imagen import convertir_imagen, medir_imagen
-from procesar_video import ErrorVideo, analizar_video, convertir_video, ffmpeg_disponible
+from procesar_video import ErrorVideo, analizar_video, convertir_video, ffmpeg_disponible, qsv_disponible
+from tiempos import estimar_recode, texto_duracion, texto_espera
 
 log = logging.getLogger("holyrics")
 
@@ -49,6 +50,20 @@ def procesar_archivo(origen: Path, nombre_original: str, cfg: Config) -> Resulta
         if info is None:
             return Resultado(Estado.DESCARTADO, "no es una imagen ni un video válido")
 
+        if info.codecs_compatibles:
+            log.info(
+                "Preparando video %s (%s): ya está en H.264, tarda %s",
+                nombre_original, texto_duracion(info.duracion), texto_espera(5),
+            )
+        else:
+            qsv = qsv_disponible(cfg.ffmpeg)
+            log.info(
+                "Recodificando video %s desde %s (%s): %s",
+                nombre_original,
+                info.codec_video,
+                texto_duracion(info.duracion),
+                texto_espera(estimar_recode(info.duracion, qsv)),
+            )
         convertido = convertir_video(origen, info, trabajo / base, cfg.ffmpeg)
         final = mover_a_holyrics(convertido, cfg.carpeta_videos, base)
         accion = "sin recodificar" if info.codecs_compatibles else f"recodificado desde {info.codec_video}"

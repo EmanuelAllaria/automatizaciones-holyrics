@@ -1,7 +1,6 @@
 import argparse
 import email
 import imaplib
-import re
 import shutil
 import time
 import uuid
@@ -11,19 +10,21 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 from pathlib import Path
 
-from config import RAIZ, Config, cargar_config
+from config import RAIZ, Config, cargar_config, remitente_esta_autorizado
+from descargar import ErrorDescarga, bajar_enlace, login_drive
 from destino import configurar_logs
+from enlaces import extraer_enlaces
 from nombres import limpiar_base
 from notificar import ahora, escribir_estado, notificar
-from procesador import Estado, procesar_archivo
+from procesador import Estado, Resultado, procesar_archivo
 from procesar_video import ffmpeg_disponible
+from tiempos import texto_transcurrido
 
 SERVIDOR_IMAP = "imap.gmail.com"
 ETIQUETA_PROCESADOS = "Procesados"
 ETIQUETA_RECHAZADOS = "Rechazados"
 ETIQUETA_ERRORES = "Con errores"
 BUSQUEDA = '"in:inbox is:unread -label:procesados -label:rechazados -label:con-errores"'
-LINK_DRIVE = re.compile(r"https://drive\.google\.com/[^\s\"'<>]+")
 
 log = configurar_logs(RAIZ / "logs")
 ARCHIVO_ESTADO = RAIZ / "estado.txt"
@@ -40,10 +41,9 @@ def etiquetar(imap: imaplib.IMAP4_SSL, uid: bytes, etiqueta: str, marcar_leido: 
         imap.uid("STORE", uid, "+FLAGS", "(\\Seen)")
 
 
-def extraer_adjuntos(msg: EmailMessage) -> tuple[list[tuple[str, bytes]], list[str]]:
-    """Devuelve (adjuntos, links_de_drive). Incluye cualquier parte con nombre de archivo o tipo imagen/video."""
+def extraer_adjuntos(msg: EmailMessage) -> list[tuple[str, bytes]]:
+    """Incluye cualquier parte con nombre de archivo o tipo imagen/video."""
     adjuntos: list[tuple[str, bytes]] = []
-    links: list[str] = []
     for parte in msg.walk():
         if parte.is_multipart():
             continue
@@ -54,12 +54,25 @@ def extraer_adjuntos(msg: EmailMessage) -> tuple[list[tuple[str, bytes]], list[s
             if datos:
                 extension = "." + tipo.split("/")[-1] if not nombre else ""
                 adjuntos.append((nombre or f"adjunto{extension}", datos))
-        elif tipo in ("text/plain", "text/html"):
-            try:
-                links.extend(LINK_DRIVE.findall(parte.get_content()))
-            except (LookupError, UnicodeDecodeError):
-                pass
-    return adjuntos, sorted(set(links))
+    return adjuntos
+
+
+def extraer_textos(msg: EmailMessage) -> list[str]:
+    textos: list[str] = []
+    for parte in msg.walk():
+        if parte.is_multipart():
+            continue
+        if parte.get_content_type() not in ("text/plain", "text/html"):
+            continue
+        try:
+            contenido = parte.get_content()
+        except (LookupError, UnicodeDecodeError):
+            continue
+        if isinstance(contenido, bytes):
+            contenido = contenido.decode("utf-8", "replace")
+        if contenido:
+            textos.append(str(contenido))
+    return textos
 
 
 @dataclass
@@ -68,7 +81,6 @@ class ResumenMail:
     videos: list[str] = field(default_factory=list)
     errores: list[str] = field(default_factory=list)
     ignorados: int = 0
-    links_drive: int = 0
 
     @property
     def ok(self) -> bool:
@@ -82,42 +94,66 @@ class ResumenMail:
             partes.append(f"{len(self.videos)} video(s): {', '.join(self.videos)}")
         if self.errores:
             partes.append("Falló: " + "; ".join(self.errores))
-        if self.links_drive:
-            partes.append(f"{self.links_drive} link(s) de Drive para bajar a mano")
         if not partes:
             partes.append("El mail no tenía imágenes ni videos para procesar")
         return ". ".join(partes)
 
 
-def procesar_mail(msg: EmailMessage, cfg: Config) -> ResumenMail:
-    """Procesa los adjuntos de un mail autorizado y devuelve qué pasó con cada uno."""
-    adjuntos, links = extraer_adjuntos(msg)
-    for link in links:
-        log.warning("  Link de Google Drive (no se descarga automáticamente): %s", link)
+def _registrar_resultado(resumen: ResumenMail, nombre: str, resultado: Resultado) -> None:
+    if resultado.estado is Estado.PROCESADO:
+        destino = resultado.destino
+        (resumen.videos if destino.suffix == ".mp4" else resumen.imagenes).append(destino.name)
+        log.info("  OK %s -> %s (%s)", nombre, destino, resultado.detalle)
+    elif resultado.estado is Estado.IGNORADO:
+        resumen.ignorados += 1
+        log.info("  Ignorado %s: %s", nombre, resultado.detalle)
+    else:
+        resumen.errores.append(f"{nombre} ({resultado.detalle})")
+        log.error("  %s %s: %s", resultado.estado.value.capitalize(), nombre, resultado.detalle)
 
-    resumen = ResumenMail(links_drive=len(links))
+
+def procesar_mail(msg: EmailMessage, cfg: Config) -> ResumenMail:
+    """Procesa adjuntos y links de YouTube/Drive de un mail autorizado."""
+    adjuntos = extraer_adjuntos(msg)
+    enlaces = extraer_enlaces(extraer_textos(msg))
+    resumen = ResumenMail()
+    inicio_mail = time.perf_counter()
     carpeta_mail = cfg.carpeta_trabajo / f"mail-{uuid.uuid4().hex}"
     carpeta_mail.mkdir(parents=True, exist_ok=True)
     try:
         for nombre, datos in adjuntos:
             temporal = carpeta_mail / f"{limpiar_base(nombre)}{Path(nombre).suffix.lower()[:10]}"
             temporal.write_bytes(datos)
-            resultado = procesar_archivo(temporal, nombre, cfg)
-            if resultado.estado is Estado.PROCESADO:
-                destino = resultado.destino
-                (resumen.videos if destino.suffix == ".mp4" else resumen.imagenes).append(destino.name)
-                log.info("  OK %s -> %s (%s)", nombre, destino, resultado.detalle)
-            elif resultado.estado is Estado.IGNORADO:
+            inicio_adj = time.perf_counter()
+            _registrar_resultado(resumen, nombre, procesar_archivo(temporal, nombre, cfg))
+            log.info("  Proceso de %s tardó %s", nombre, texto_transcurrido(time.perf_counter() - inicio_adj))
+
+        for enlace in enlaces:
+            log.info("  Bajando %s: %s", enlace.tipo.value, enlace.url)
+            inicio_link = time.perf_counter()
+            try:
+                bajado = bajar_enlace(enlace, carpeta_mail, cfg)
+            except Exception as e:
+                log.exception("  No se pudo bajar %s", enlace.url)
+                resumen.errores.append(f"{enlace.url} (error inesperado: {e})")
+                continue
+            log.info("  Descarga de %s lista en %s", enlace.tipo.value, texto_transcurrido(time.perf_counter() - inicio_link))
+            for aviso in bajado.omitidos:
                 resumen.ignorados += 1
-                log.info("  Ignorado %s: %s", nombre, resultado.detalle)
-            else:
-                resumen.errores.append(f"{nombre} ({resultado.detalle})")
-                log.error("  %s %s: %s", resultado.estado.value.capitalize(), nombre, resultado.detalle)
+                log.info("  Omitido %s", aviso)
+            for error in bajado.errores:
+                resumen.errores.append(error)
+                log.error("  %s", error)
+            for nombre, ruta in bajado.archivos:
+                inicio_proc = time.perf_counter()
+                _registrar_resultado(resumen, nombre, procesar_archivo(ruta, nombre, cfg))
+                log.info("  Proceso de %s tardó %s", nombre, texto_transcurrido(time.perf_counter() - inicio_proc))
     finally:
         shutil.rmtree(carpeta_mail, ignore_errors=True)
 
     if not (resumen.imagenes or resumen.videos or resumen.errores):
         log.warning("  El mail no tenía imágenes ni videos para procesar")
+    log.info("  Mail listo en %s", texto_transcurrido(time.perf_counter() - inicio_mail))
     return resumen
 
 
@@ -144,7 +180,7 @@ def revisar_bandeja(cfg: Config) -> None:
             remitente = parseaddr(str(msg.get("From", "")))[1].lower()
             asunto = str(msg.get("Subject", "(sin asunto)"))
 
-            if remitente not in cfg.remitentes_autorizados:
+            if not remitente_esta_autorizado(remitente, cfg.remitentes_autorizados):
                 log.warning("Rechazado mail de %s no autorizado: %s", remitente or "desconocido", asunto)
                 etiquetar(imap, uid, ETIQUETA_RECHAZADOS, marcar_leido=False)
                 notificar("Mail rechazado", f"{remitente or 'Remitente desconocido'} no está autorizado: {asunto}")
@@ -192,10 +228,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Pasa imágenes y videos del Gmail de multimedia a Holyrics")
     parser.add_argument("--una-vez", action="store_true", help="revisa el mail una sola vez y termina")
     parser.add_argument("--probar", nargs="+", metavar="ARCHIVO", help="procesa archivos locales sin leer el mail")
+    parser.add_argument("--login-drive", action="store_true", help="autoriza Google Drive con la cuenta de multimedia")
     args = parser.parse_args()
 
     if args.probar:
         probar_archivos(args.probar)
+        return
+
+    if args.login_drive:
+        cfg = cargar_config(requiere_gmail=False)
+        try:
+            token = login_drive(cfg)
+        except ErrorDescarga as e:
+            raise SystemExit(str(e)) from e
+        log.info("Drive autorizado. Token guardado en %s", token)
         return
 
     cfg = cargar_config()

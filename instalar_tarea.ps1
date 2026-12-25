@@ -53,7 +53,7 @@ function Buscar-Pythons {
 }
 
 function Tiene-Dependencias($python) {
-    & $python -c "import dotenv, PIL, pillow_heif" 2>$null
+    & $python -c "import dotenv, PIL, pillow_heif, yt_dlp, curl_cffi, googleapiclient, google_auth_oauthlib" 2>$null
     return $LASTEXITCODE -eq 0
 }
 
@@ -74,13 +74,9 @@ Write-Host "Usando $python"
 
 # ---------------------------------------------------------------- Dependencias
 Paso "Instalando dependencias de Python"
-if (Tiene-Dependencias $python) {
-    Write-Host "Ya estaban instaladas."
-} else {
-    & $python -m pip install --disable-pip-version-check -q -r (Join-Path $carpeta "requirements.txt")
-    if (-not (Tiene-Dependencias $python)) { throw "No se pudieron instalar las dependencias de requirements.txt" }
-    Write-Host "Listo."
-}
+& $python -m pip install --disable-pip-version-check -q -r (Join-Path $carpeta "requirements.txt")
+if (-not (Tiene-Dependencias $python)) { throw "No se pudieron instalar las dependencias de requirements.txt" }
+Write-Host "Listo."
 $pythonw = Join-Path (Split-Path $python) "pythonw.exe"
 
 # ---------------------------------------------------------------- ffmpeg
@@ -92,6 +88,22 @@ if ((Get-Command ffprobe.exe -ErrorAction SilentlyContinue) -or $ffmpegWinget) {
     Write-Host "Instalando ffmpeg (puede tardar unos minutos)..."
     Instalar-ConWinget "Gyan.FFmpeg"
     Write-Host "Listo."
+}
+
+# ---------------------------------------------------------------- runtime JS para YouTube
+Paso "Buscando un runtime JavaScript para YouTube"
+Actualizar-Path
+if ((Get-Command deno.exe -ErrorAction SilentlyContinue) -or (Get-Command node.exe -ErrorAction SilentlyContinue)) {
+    Write-Host "Ya habia deno o node."
+} else {
+    Write-Host "Instalando Deno (yt-dlp lo usa para bajar videos de YouTube)..."
+    Instalar-ConWinget "DenoLand.Deno"
+    Actualizar-Path
+    if (-not ((Get-Command deno.exe -ErrorAction SilentlyContinue) -or (Get-Command node.exe -ErrorAction SilentlyContinue))) {
+        Write-Host "No se pudo instalar Deno. YouTube puede fallar hasta instalar Node o Deno." -ForegroundColor Yellow
+    } else {
+        Write-Host "Listo."
+    }
 }
 
 # ---------------------------------------------------------------- .env
@@ -112,6 +124,28 @@ if ($sinCompletar) {
     exit 1
 }
 Write-Host "Completo."
+
+# ---------------------------------------------------------------- Drive
+Paso "Google Drive (opcional, para archivos privados)"
+$credenciales = Join-Path $carpeta "credentials.json"
+$tokenDrive = Join-Path $carpeta "token.json"
+if ((Test-Path $credenciales) -and -not (Test-Path $tokenDrive)) {
+    Write-Host "Se abre el navegador para autorizar Drive con la cuenta de multimedia."
+    Write-Host "Si no queres hacerlo ahora, cerra la ventana del navegador: YouTube y Drive publicos igual funcionan."
+    Push-Location $carpeta
+    & $python main.py --login-drive
+    Pop-Location
+    if (Test-Path $tokenDrive) {
+        Write-Host "Drive autorizado."
+    } else {
+        Write-Host "Drive privado queda pendiente. Podes autorizarlo despues con: python main.py --login-drive" -ForegroundColor Yellow
+    }
+} elseif (Test-Path $tokenDrive) {
+    Write-Host "Ya estaba autorizado."
+} else {
+    Write-Host "No esta credentials.json: se bajan YouTube y Drive publicos."
+    Write-Host "Para Drive privado: crear un cliente OAuth de escritorio en Google Cloud, guardar credentials.json y correr python main.py --login-drive"
+}
 
 # ---------------------------------------------------------------- Prueba de conexion
 Paso "Probando la conexion con Gmail"

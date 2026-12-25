@@ -20,6 +20,8 @@ class Config:
     ffprobe: str
     lado_minimo_imagen_px: int
     carpeta_trabajo: Path
+    drive_credentials: Path
+    drive_token: Path
 
 
 def _resolver_exe(configurado: str, nombre: str) -> str:
@@ -42,6 +44,25 @@ def _requerida(nombre: str) -> str:
     return valor
 
 
+def remitente_esta_autorizado(remitente: str, autorizados: frozenset[str]) -> bool:
+    """Vacío = todos. Dirección exacta, o '@dominio' = cualquier cuenta de ese dominio."""
+    if not autorizados:
+        return True
+    remitente = remitente.strip().lower()
+    if remitente in autorizados:
+        return True
+    if "@" not in remitente:
+        return False
+    dominio = remitente.rsplit("@", 1)[1]
+    return any(entrada.startswith("@") and dominio == entrada[1:] for entrada in autorizados)
+
+
+def _ruta_proyecto(nombre: str, default: str) -> Path:
+    valor = os.getenv(nombre, "").strip() or default
+    ruta = Path(valor)
+    return ruta if ruta.is_absolute() else RAIZ / ruta
+
+
 def cargar_config(requiere_gmail: bool = True) -> Config:
     load_dotenv(RAIZ / ".env")
 
@@ -50,8 +71,6 @@ def cargar_config(requiere_gmail: bool = True) -> Config:
         for r in os.getenv("REMITENTES_AUTORIZADOS", "").split(",")
         if r.strip()
     )
-    if requiere_gmail and not remitentes:
-        raise SystemExit("REMITENTES_AUTORIZADOS está vacío en el archivo .env")
 
     return Config(
         gmail_usuario=_requerida("GMAIL_USUARIO") if requiere_gmail else os.getenv("GMAIL_USUARIO", ""),
@@ -68,4 +87,6 @@ def cargar_config(requiere_gmail: bool = True) -> Config:
         ffprobe=_resolver_exe(os.getenv("FFPROBE_PATH", "ffprobe").strip() or "ffprobe", "ffprobe"),
         lado_minimo_imagen_px=int(os.getenv("LADO_MINIMO_IMAGEN_PX", "400")),
         carpeta_trabajo=RAIZ / "trabajo",
+        drive_credentials=_ruta_proyecto("DRIVE_CREDENTIALS", "credentials.json"),
+        drive_token=_ruta_proyecto("DRIVE_TOKEN", "token.json"),
     )
